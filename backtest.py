@@ -140,7 +140,7 @@ def strat_asia(df):
     a = atr(df).to_numpy()
     hours = df.index.hour.to_numpy()
     days = np.array([d.toordinal() for d in df.index.date])
-    wd = df.index.weekday.to_numpy()
+    wd = df.index.dayofweek.to_numpy()
     asia = {}
     for i in range(len(df)):
         if hours[i] < 7:
@@ -240,6 +240,16 @@ def metrics(trs):
             "tot": float(R.sum()), "dd": dd}
 
 
+def bootstrap_ci(trs, n_boot=2000, seed=1):
+    """فاصلهٔ اطمینان ۹۵٪ میانگین R با نمونه‌گیری مجدد، و احتمال اینکه میانگین واقعی <= 0 باشد."""
+    R = np.array([t["R"] for t in trs])
+    if len(R) < 10:
+        return None
+    rng = np.random.default_rng(seed)
+    means = rng.choice(R, size=(n_boot, len(R)), replace=True).mean(axis=1)
+    return float(np.percentile(means, 2.5)), float(np.percentile(means, 97.5)), float((means <= 0).mean())
+
+
 def verdict(total_n, oos):
     ok = (total_n >= CRITERIA["min_trades"] and oos["n"] >= CRITERIA["min_oos_trades"]
           and oos["pf"] >= CRITERIA["min_pf"] and oos["avg"] > CRITERIA["min_avg_r"]
@@ -285,9 +295,14 @@ def build_report(trades, split, notes):
         for sym in symbols:
             ms = metrics([t for t in oos if t["symbol"] == sym])
             per.append(fmt_row(sym, ms))
+        ci = bootstrap_ci(oos)
+        ci_txt = ""
+        if ci:
+            ci_txt = (f"\nفاصله‌ی اطمینان ۹۵٪ میانگین R در آزمون: [{ci[0]:.2f} ، {ci[1]:.2f}]"
+                      f"\nاحتمال اینکه برتری واقعی صفر یا منفی باشد: {ci[2] * 100:.0f}٪")
         lines.append(f"<b>{title}</b>\nنتیجه: {'✅ قبول' if ok else '❌ رد'}\n<pre>{HEADER}\n"
                      f"{fmt_row('Train', mi)}\n{fmt_row('Test', mo)}\n{fmt_row('All', ma)}\n"
-                     f"-- Test per symbol --\n" + "\n".join(per) + "</pre>")
+                     f"-- Test per symbol --\n" + "\n".join(per) + f"</pre>{ci_txt}")
     head = ("<b>گزارش بک‌تست استراتژی‌ها</b>\n"
             f"بازه: {notes['start']} تا {notes['end']}\n"
             f"آزمون نهایی از: {split.strftime('%Y-%m-%d')}\n"
