@@ -2,11 +2,20 @@ name: Backtest
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "backtest = بک‌تست | optimize = بهینه‌سازی پارامترها | confluence = فیلترهای تأیید"
+        default: "backtest"
+        type: choice
+        options:
+          - backtest
+          - optimize
+          - confluence
 
 jobs:
   backtest:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -18,15 +27,24 @@ jobs:
       - name: Install
         run: pip install -r requirements.txt
 
-      - name: Run backtest
-        run: python backtest.py
+      - name: Run
+        run: |
+          case "${{ github.event.inputs.mode }}" in
+            optimize) python optimize.py ;;
+            confluence) python confluence.py ;;
+            *) python backtest.py ;;
+          esac
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
 
-      - name: Save trades
+      - name: Save results
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: trades
+          name: results
           path: |
             trades.csv
             equity.png
+            grid.csv
+            confluence_log.csv
+          if-no-files-found: ignore
