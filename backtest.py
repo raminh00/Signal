@@ -97,45 +97,50 @@ def adx(df, n=14):
 
 # ───────────────────────── استراتژی‌ها ─────────────────────────
 # هر استراتژی لیستی از سیگنال‌ها برمی‌گرداند: {"i": اندیس کندل سیگنال, "side": +1/-1, "risk": فاصلهٔ حد ضرر, "max_bars": ...}
-def strat_pullback(df):
-    """روند + پولبک (H4): جهت روند با EMA200، ورود وقتی قیمت به EMA20 برگشته و رد شده است."""
+def strat_pullback(df, p=None):
+    """روند + پولبک (H4): جهت روند با EMA200، ورود وقتی قیمت به EMA سریع برگشته و رد شده است."""
+    p = {"ema": 20, "sl": 1.5, "adx_min": 0, **(p or {})}
     o, h, l, c = (df[k].to_numpy() for k in ("open", "high", "low", "close"))
-    e20, e50, e200 = (ema(df["close"], n).to_numpy() for n in (20, 50, 200))
+    et = ema(df["close"], p["ema"]).to_numpy()
+    e50, e200 = (ema(df["close"], n).to_numpy() for n in (50, 200))
     a = atr(df).to_numpy()
+    ad = adx(df).to_numpy() if p["adx_min"] else None
     sigs = []
     for i in range(210, len(df) - 1):
-        if np.isnan(a[i]):
+        if np.isnan(a[i]) or (ad is not None and not ad[i] >= p["adx_min"]):
             continue
         up = c[i] > e200[i] and e50[i] > e200[i]
         dn = c[i] < e200[i] and e50[i] < e200[i]
-        if up and l[i] <= e20[i] and c[i] > e20[i] and c[i] > o[i]:
-            sigs.append({"i": i, "side": 1, "risk": 1.5 * a[i], "max_bars": 60})
-        elif dn and h[i] >= e20[i] and c[i] < e20[i] and c[i] < o[i]:
-            sigs.append({"i": i, "side": -1, "risk": 1.5 * a[i], "max_bars": 60})
+        if up and l[i] <= et[i] and c[i] > et[i] and c[i] > o[i]:
+            sigs.append({"i": i, "side": 1, "risk": p["sl"] * a[i], "max_bars": 60})
+        elif dn and h[i] >= et[i] and c[i] < et[i] and c[i] < o[i]:
+            sigs.append({"i": i, "side": -1, "risk": p["sl"] * a[i], "max_bars": 60})
     return sigs
 
 
-def strat_donchian(df):
-    """شکست کانال دانچیان ۲۰ کندل (H4) با فیلتر قدرت روند ADX>20."""
+def strat_donchian(df, p=None):
+    """شکست کانال دانچیان (H4) با فیلتر قدرت روند ADX."""
+    p = {"n": 20, "adx_min": 20, "sl": 2.0, **(p or {})}
     c = df["close"].to_numpy()
-    hh = df["high"].shift(1).rolling(20).max().to_numpy()
-    ll = df["low"].shift(1).rolling(20).min().to_numpy()
+    hh = df["high"].shift(1).rolling(p["n"]).max().to_numpy()
+    ll = df["low"].shift(1).rolling(p["n"]).min().to_numpy()
     a = atr(df).to_numpy()
     ad = adx(df).to_numpy()
     sigs = []
     for i in range(40, len(df) - 1):
         if np.isnan(a[i]) or np.isnan(ad[i]) or np.isnan(hh[i]):
             continue
-        if ad[i] > 20:
+        if ad[i] > p["adx_min"]:
             if c[i] > hh[i]:
-                sigs.append({"i": i, "side": 1, "risk": 2.0 * a[i], "max_bars": 60})
+                sigs.append({"i": i, "side": 1, "risk": p["sl"] * a[i], "max_bars": 60})
             elif c[i] < ll[i]:
-                sigs.append({"i": i, "side": -1, "risk": 2.0 * a[i], "max_bars": 60})
+                sigs.append({"i": i, "side": -1, "risk": p["sl"] * a[i], "max_bars": 60})
     return sigs
 
 
-def strat_asia(df):
+def strat_asia(df, p=None):
     """شکست محدودهٔ آسیا در بازگشایی لندن (یک‌ساعته). روزی حداکثر یک سیگنال."""
+    p = {"buffer": 0.1, "end": 10, "rmin": 1.5, **(p or {})}
     c = df["close"].to_numpy()
     h, l = df["high"].to_numpy(), df["low"].to_numpy()
     a = atr(df).to_numpy()
@@ -149,15 +154,15 @@ def strat_asia(df):
             asia[days[i]] = (max(hi, h[i]), min(lo, l[i]), n + 1)
     used, sigs = set(), []
     for i in range(1, len(df) - 1):
-        if not (7 <= hours[i] <= 10) or wd[i] >= 5 or days[i] in used or np.isnan(a[i]):
+        if not (7 <= hours[i] <= p["end"]) or wd[i] >= 5 or days[i] in used or np.isnan(a[i]):
             continue
         hi, lo, n = asia.get(days[i], (None, None, 0))
         if n < 6:
             continue
         rng = hi - lo
-        if not (1.5 <= rng / a[i] <= 5.0):
+        if not (p["rmin"] <= rng / a[i] <= 5.0):
             continue
-        buf = 0.1 * a[i]
+        buf = p["buffer"] * a[i]
         side = 1 if c[i] > hi + buf else (-1 if c[i] < lo - buf else 0)
         if side == 0:
             continue
@@ -167,7 +172,6 @@ def strat_asia(df):
         used.add(days[i])
         sigs.append({"i": i, "side": side, "risk": risk, "max_bars": max(1, 17 - hours[i])})
     return sigs
-
 
 
 # ───────────────────────── مفاهیم ICT / Smart Money (تعریف ثابت و قابل‌کدنویسی) ─────────────────────────
@@ -183,8 +187,9 @@ def htf_bias(df1h):
     return b.reindex(union).ffill().reindex(close_times).fillna(0).to_numpy()
 
 
-def strat_sweep(df):
+def strat_sweep(df, p=None):
     """ICT: جاروی نقدینگی (سقف/کف روز قبل یا محدودهٔ آسیا) در کیل‌زون لندن/نیویورک و بازگشت."""
+    p = {"frac": 0.4, "ny": 1, "slbuf": 0.1, **(p or {})}
     o, h, l, c = (df[k].to_numpy() for k in ("open", "high", "low", "close"))
     a = atr(df).to_numpy()
     hours = df.index.hour.to_numpy()
@@ -203,35 +208,37 @@ def strat_sweep(df):
     used, sigs = set(), []
     for i in range(30, len(df) - 1):
         hr = hours[i]
-        if not (7 <= hr <= 10 or 12 <= hr <= 15) or wd[i] >= 5 or days[i] in used or np.isnan(a[i]):
+        in_kz = (7 <= hr <= 10) or (p["ny"] and 12 <= hr <= 15)
+        if not in_kz or wd[i] >= 5 or days[i] in used or np.isnan(a[i]):
             continue
         rng = h[i] - l[i]
         if rng <= 0:
             continue
         highs, lows = [], []
-        p = prev_of.get(days[i])
-        if p is not None:
-            highs.append(daily[p][0])
-            lows.append(daily[p][1])
+        pv = prev_of.get(days[i])
+        if pv is not None:
+            highs.append(daily[pv][0])
+            lows.append(daily[pv][1])
         ah = asia.get(days[i])
         if ah and ah[2] >= 6:
             highs.append(ah[0])
             lows.append(ah[1])
         side = 0
-        if any(h[i] > lv and c[i] < lv for lv in highs) and c[i] < o[i] and (c[i] - l[i]) <= 0.4 * rng:
+        if any(h[i] > lv and c[i] < lv for lv in highs) and c[i] < o[i] and (c[i] - l[i]) <= p["frac"] * rng:
             side = -1
-            risk = (h[i] + 0.1 * a[i]) - c[i]
-        elif any(l[i] < lv and c[i] > lv for lv in lows) and c[i] > o[i] and (h[i] - c[i]) <= 0.4 * rng:
+            risk = (h[i] + p["slbuf"] * a[i]) - c[i]
+        elif any(l[i] < lv and c[i] > lv for lv in lows) and c[i] > o[i] and (h[i] - c[i]) <= p["frac"] * rng:
             side = 1
-            risk = c[i] - (l[i] - 0.1 * a[i])
+            risk = c[i] - (l[i] - p["slbuf"] * a[i])
         if side and 0.3 * a[i] <= risk <= 2.5 * a[i]:
             used.add(days[i])
             sigs.append({"i": i, "side": side, "risk": risk, "max_bars": 24})
     return sigs
 
 
-def strat_ob(df):
+def strat_ob(df, p=None):
     """SMC: شکست ساختار با کندل جابه‌جایی (displacement) و ورود در بازگشت به اردر بلاک، هم‌جهت با H4."""
+    p = {"disp": 1.2, "bias": 1, "end": 16, **(p or {})}
     o, h, l, c = (df[k].to_numpy() for k in ("open", "high", "low", "close"))
     a = atr(df).to_numpy()
     hours = df.index.hour.to_numpy()
@@ -241,12 +248,12 @@ def strat_ob(df):
     for i in range(60, len(df) - 1):
         if not np.isnan(a[i]):
             hh, ll = h[i - 12:i].max(), l[i - 12:i].min()
-            if c[i] > hh and (h[i] - l[i]) >= 1.2 * a[i] and c[i] > o[i]:
+            if c[i] > hh and (h[i] - l[i]) >= p["disp"] * a[i] and c[i] > o[i]:
                 for k in range(i - 1, i - 6, -1):
                     if c[k] < o[k]:
                         pending.append({"side": 1, "lo": l[k], "hi": h[k], "born": i, "exp": i + 24})
                         break
-            elif c[i] < ll and (h[i] - l[i]) >= 1.2 * a[i] and c[i] < o[i]:
+            elif c[i] < ll and (h[i] - l[i]) >= p["disp"] * a[i] and c[i] < o[i]:
                 for k in range(i - 1, i - 6, -1):
                     if c[k] > o[k]:
                         pending.append({"side": -1, "lo": l[k], "hi": h[k], "born": i, "exp": i + 24})
@@ -258,11 +265,11 @@ def strat_ob(df):
             if z["born"] == i:
                 keep.append(z)
                 continue
+            ok_time = 7 <= hours[i] <= p["end"] and wd[i] < 5 and not np.isnan(a[i])
             if z["side"] == 1:
                 if c[i] < z["lo"]:
                     continue
-                if (l[i] <= z["hi"] and c[i] > z["lo"] and 7 <= hours[i] <= 16 and wd[i] < 5
-                        and bias[i] > 0 and not np.isnan(a[i])):
+                if ok_time and l[i] <= z["hi"] and c[i] > z["lo"] and (not p["bias"] or bias[i] > 0):
                     risk = c[i] - (z["lo"] - 0.1 * a[i])
                     if 0.3 * a[i] <= risk <= 3 * a[i]:
                         sigs.append({"i": i, "side": 1, "risk": risk, "max_bars": 24})
@@ -270,8 +277,7 @@ def strat_ob(df):
             else:
                 if c[i] > z["hi"]:
                     continue
-                if (h[i] >= z["lo"] and c[i] < z["hi"] and 7 <= hours[i] <= 16 and wd[i] < 5
-                        and bias[i] < 0 and not np.isnan(a[i])):
+                if ok_time and h[i] >= z["lo"] and c[i] < z["hi"] and (not p["bias"] or bias[i] < 0):
                     risk = (z["hi"] + 0.1 * a[i]) - c[i]
                     if 0.3 * a[i] <= risk <= 3 * a[i]:
                         sigs.append({"i": i, "side": -1, "risk": risk, "max_bars": 24})
@@ -281,8 +287,9 @@ def strat_ob(df):
     return sigs
 
 
-def strat_fvg(df):
-    """ICT: فیر ولیو گپ (FVG) با کندل جابه‌جایی، ورود در بازگشت؛ خرید فقط در ناحیه‌ی تخفیف، فروش فقط در پریمیوم."""
+def strat_fvg(df, p=None):
+    """ICT: فیر ولیو گپ (FVG) با کندل جابه‌جایی، ورود در بازگشت؛ خرید در تخفیف و فروش در پریمیوم."""
+    p = {"disp": 1.0, "pd": 1, "end": 16, **(p or {})}
     o, h, l, c = (df[k].to_numpy() for k in ("open", "high", "low", "close"))
     a = atr(df).to_numpy()
     hours = df.index.hour.to_numpy()
@@ -293,9 +300,9 @@ def strat_fvg(df):
     for i in range(60, len(df) - 1):
         if not np.isnan(a[i - 1]):
             mid_rng = h[i - 1] - l[i - 1]
-            if l[i] > h[i - 2] and c[i - 1] > o[i - 1] and mid_rng >= 1.0 * a[i - 1]:
+            if l[i] > h[i - 2] and c[i - 1] > o[i - 1] and mid_rng >= p["disp"] * a[i - 1]:
                 pending.append({"side": 1, "lo": h[i - 2], "hi": l[i], "born": i, "exp": i + 20})
-            elif h[i] < l[i - 2] and c[i - 1] < o[i - 1] and mid_rng >= 1.0 * a[i - 1]:
+            elif h[i] < l[i - 2] and c[i - 1] < o[i - 1] and mid_rng >= p["disp"] * a[i - 1]:
                 pending.append({"side": -1, "lo": h[i], "hi": l[i - 2], "born": i, "exp": i + 20})
         keep = []
         for z in pending:
@@ -304,11 +311,12 @@ def strat_fvg(df):
             if z["born"] == i:
                 keep.append(z)
                 continue
-            ok_time = 7 <= hours[i] <= 16 and wd[i] < 5 and not np.isnan(a[i]) and not np.isnan(mid[i])
+            ok_time = 7 <= hours[i] <= p["end"] and wd[i] < 5 and not np.isnan(a[i]) and not np.isnan(mid[i])
             if z["side"] == 1:
                 if c[i] < z["lo"]:
                     continue
-                if ok_time and l[i] <= z["hi"] and c[i] > z["lo"] and bias[i] > 0 and c[i] < mid[i]:
+                if (ok_time and l[i] <= z["hi"] and c[i] > z["lo"] and bias[i] > 0
+                        and (not p["pd"] or c[i] < mid[i])):
                     risk = c[i] - (z["lo"] - 0.2 * a[i])
                     if 0.3 * a[i] <= risk <= 3 * a[i]:
                         sigs.append({"i": i, "side": 1, "risk": risk, "max_bars": 24})
@@ -316,7 +324,8 @@ def strat_fvg(df):
             else:
                 if c[i] > z["hi"]:
                     continue
-                if ok_time and h[i] >= z["lo"] and c[i] < z["hi"] and bias[i] < 0 and c[i] > mid[i]:
+                if (ok_time and h[i] >= z["lo"] and c[i] < z["hi"] and bias[i] < 0
+                        and (not p["pd"] or c[i] > mid[i])):
                     risk = (z["hi"] + 0.2 * a[i]) - c[i]
                     if 0.3 * a[i] <= risk <= 3 * a[i]:
                         sigs.append({"i": i, "side": -1, "risk": risk, "max_bars": 24})
@@ -337,7 +346,7 @@ STRATEGIES = [
 
 
 # ───────────────────────── موتور شبیه‌سازی ─────────────────────────
-def simulate(df, sigs, cost_price, strategy="", symbol=""):
+def simulate(df, sigs, cost_price, strategy="", symbol="", tp1_r=TP1_R, tp2_r=TP2_R):
     o, h, l, c = (df[k].to_numpy() for k in ("open", "high", "low", "close"))
     times = df.index
     trades, busy = [], -1
@@ -351,8 +360,8 @@ def simulate(df, sigs, cost_price, strategy="", symbol=""):
             continue
         entry = o[j]
         sl = entry - side * risk
-        tp1 = entry + side * TP1_R * risk
-        tp2 = entry + side * TP2_R * risk
+        tp1 = entry + side * tp1_r * risk
+        tp2 = entry + side * tp2_r * risk
         end = min(len(df) - 1, i + s["max_bars"])
         stage, R, done, exit_k = 0, 0.0, False, end
         for k in range(j, end + 1):
@@ -364,7 +373,7 @@ def simulate(df, sigs, cost_price, strategy="", symbol=""):
                     R, done, exit_k = -1.0, True, k
                     break
                 if hit_tp1:
-                    R += 0.5 * TP1_R
+                    R += 0.5 * tp1_r
                     stage, sl = 1, entry         # حد ضرر به نقطهٔ ورود
             else:
                 hit_be = (lo <= sl) if side == 1 else (hi >= sl)
@@ -373,7 +382,7 @@ def simulate(df, sigs, cost_price, strategy="", symbol=""):
                     done, exit_k = True, k
                     break
                 if hit_tp2:
-                    R += 0.5 * TP2_R
+                    R += 0.5 * tp2_r
                     done, exit_k = True, k
                     break
         if not done:                              # خروج زمانی در قیمت بسته شدن
